@@ -234,9 +234,22 @@ def _check_weights_downloaded() -> bool:
     try:
         from huggingface_hub import try_to_load_from_cache
         result = try_to_load_from_cache(SAM3_MODEL_ID, "config.json")
-        return result is not None and isinstance(result, str)
-    except Exception:
-        return False
+        if isinstance(result, (str, Path)) and Path(str(result)).is_file():
+            return True
+    except Exception as exc:
+        logger.warning("try_to_load_from_cache failed for %s: %s", SAM3_MODEL_ID, exc)
+
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+        cache_root = Path(HF_HUB_CACHE) / f"models--{SAM3_MODEL_ID.replace('/', '--')}"
+        snapshots = cache_root / "snapshots"
+        if snapshots.is_dir():
+            for snap in snapshots.iterdir():
+                if (snap / "config.json").is_file():
+                    return True
+    except Exception as exc:
+        logger.warning("weights filesystem fallback failed: %s", exc)
+    return False
 
 
 def _build_sam3_setup_report(
@@ -836,14 +849,24 @@ def install_premium_tier(on_output=None) -> bool:
             on_output("SAM 3 install appears incomplete: image API import failed.")
         return False
 
-    # Eagerly download SAM 3 weights
+    if on_output:
+        on_output("Downloading SAM 3 weights (~3.5 GB)...")
     try:
-        if on_output:
-            on_output("Downloading SAM 3 weights (~3.5 GB)...")
-        download_model_weights()
-        if on_output:
-            on_output("SAM 3 weights downloaded.")
+        downloaded = download_model_weights()
     except Exception as exc:
-        logger.warning("SAM 3 weight download failed: %s", exc)
+        logger.warning("SAM 3 weight download raised: %s", exc)
+        downloaded = False
 
+    if not downloaded:
+        if on_output:
+            on_output("SAM 3 weight download failed.")
+        return False
+
+    if not _check_weights_downloaded():
+        if on_output:
+            on_output("SAM 3 weights not detected in cache after download.")
+        return False
+
+    if on_output:
+        on_output("SAM 3 weights downloaded.")
     return True
